@@ -42,6 +42,7 @@ function apply(st){
   if(!st.codeOk&&S.code){S.code="";lsSet("pc_code","")}
   const tabs=allowedTabs();if(!S.tab||!tabs.includes(S.tab))S.tab=defaultTab();
   render();
+  pushSync();
 }
 function showLoadError(msg){
   if(S.st){toast("讀取失敗："+msg);return}
@@ -84,8 +85,8 @@ function render(){
 }
 function renderHead(){
   const st=S.st,c=cfg();
-  const top=`<div class="topbar"><span class="brand">影聚</span>${st&&st.codeOk?`<span class="who-am-i">${esc(st.me.name)}${st.me.isAdmin?"・主辦人":""}<button class="btn sm" id="logout">登出</button></span>`:""}</div>`;
-  if(!c||!c.round){$("#head").innerHTML=top+`<div class="head-card"><h1>${st?"尚未開始":"正在載入活動…"}</h1></div>`;bindLogout();return}
+  const top=`<div class="topbar"><span class="brand">影聚</span>${st&&st.codeOk?`<span class="who-am-i">${esc(st.me.name)}${st.me.isAdmin?"・主辦人":""}${pushButton()}<button class="btn sm" id="logout">登出</button></span>`:""}</div>`;
+  if(!c||!c.round){$("#head").innerHTML=top+`<div class="head-card"><h1>${st?"尚未開始":"正在載入活動…"}</h1></div>`+pushPanel();bindLogout();bindPush();return}
   const order=["submit","vote","results"],i=order.indexOf(c.phase);
   const dates=[c.deadlineAt,c.voteDeadlineAt,null];
   const sub=k=>{
@@ -102,10 +103,10 @@ function renderHead(){
     <div class="theme-cards${activeThemes().length===1?" single":""}">${activeThemes().map(T=>`<div class="tcard"><div class="tl">主題 ${T}</div><div class="tn${(T==="A"?c.themeA:c.themeB)?"":" tbd"}">${esc((T==="A"?c.themeA:c.themeB)||"待公布")}</div>${themeDesc(T)?`<div class="td">${esc(themeDesc(T))}</div>`:""}</div>`).join("")}</div>
     <ol class="progress" aria-label="活動進度">${order.map((p,k)=>`<li class="pstep ${k<i?"done":k===i?"on":""}" ${k===i?'aria-current="step"':""}><span class="dot">${k<i?"✓":k+1}</span><span class="plabel">${["投稿","投票","發表"][k]}</span><span class="pdate">${sub(k)}</span></li>`).join("")}</ol>
     ${note?`<div class="pnote">${note}</div>`:""}
-  </div>`;
-  bindLogout();
+  </div>`+pushPanel();
+  bindLogout();bindPush();
 }
-function bindLogout(){const lo=$("#logout");if(lo)lo.onclick=()=>{S.code="";S.authMode=null;lsSet("pc_code","");S.tab=null;S.draft=null;S.draftDirty=false;S.noteDraft={};refresh()}}
+function bindLogout(){const lo=$("#logout");if(lo)lo.onclick=()=>{pushLogout();S.code="";S.authMode=null;lsSet("pc_code","");S.tab=null;S.draft=null;S.draftDirty=false;S.noteDraft={};refresh()}}
 function userLine(){return `<div class="row small muted">你好，${esc(S.st.me.name)}${S.st.me.isAdmin?"（主辦人）":""}<button class="btn" id="logout" style="padding:3px 10px;font-size:13px">登出</button></div>`}
 function setTabsH(){const n=$("#tabs");if(n)document.documentElement.style.setProperty("--tabs-h",n.offsetHeight+"px")}
 window.addEventListener("resize",setTabsH);
@@ -119,6 +120,88 @@ function renderTabs(){
     if(S.tab!=="login")refresh()});
   setTabsH();
 }
+
+/* ---------- 手機推播通知 ---------- */
+const PUSH_KINDS=[["open","新一期開始（主題都公布後）"],["submitRemind","投稿截止前一天，提醒還沒交齊的人"],["vote","開始投票"],["voteRemind","投票截止前一天，提醒還沒投的人"],["results","成果公布"],["applicant","有新成員申請（只通知主辦人）"]];
+S.push={sub:null,ready:false,panel:false,busy:false};
+const isIOS=()=>/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+const isStandalone=()=>navigator.standalone===true||(window.matchMedia&&matchMedia("(display-mode: standalone)").matches);
+const pushSupported=()=>"serviceWorker" in navigator&&"PushManager" in window&&"Notification" in window;
+function pushState(){
+  if(!API||!S.st||!S.st.codeOk||!S.st.pushKey)return"none";
+  if(!pushSupported())return isIOS()&&!isStandalone()?"install":"unsupported";
+  if(!S.push.ready)return"none";
+  if(Notification.permission==="denied")return"denied";
+  return S.push.sub&&Notification.permission==="granted"?"on":"off";
+}
+function pushButton(){const s=pushState();return s==="none"?"":`<button class="btn sm" id="push_btn" aria-expanded="${S.push.panel}">${s==="on"?"通知：開":"通知"}</button>`}
+function pushPanel(){
+  const s=pushState();if(s==="none")return"";
+  if(!S.push.panel&&(s==="on"||s==="unsupported"||s==="denied"||lsGet("pc_push_hide")))return"";
+  const btn=(id,t,p)=>`<button class="btn sm${p?" primary":""}" id="${id}"${S.push.busy?" disabled":""}>${t}</button>`;
+  const box=(h,p,b)=>`<div class="push-box"><div><b>${h}</b><p>${p}</p></div><div class="push-act">${b}</div></div>`;
+  const close=btn("push_hide",S.push.panel?"關閉":"先不用");
+  if(s==="on")return box("這台裝置已開啟通知","截止前和公布結果時會提醒你。晚上 10 點到早上 8 點不會打擾。",btn("push_test","傳一則測試",1)+btn("push_off","停止通知")+close);
+  if(s==="off")return box("開啟通知","新一期開始、截止前一天和公布結果時，會提醒你。",btn("push_on",S.push.busy?"設定中…":"開啟",1)+close);
+  if(s==="install")return box("想收到通知？","iPhone 和 iPad 要先加到主畫面：用 Safari 打開這個網址，按「分享」→「加入主畫面」，再從主畫面的影聚圖示進來開啟。",close);
+  if(s==="denied")return box("通知被關掉了",isIOS()?"請到 iPhone 或 iPad 的「設定」→「通知」→「影聚」，打開「允許通知」。":"請到瀏覽器的網站設定，把這個網站的通知改成允許。",close);
+  return box("這個瀏覽器不支援通知","請改用 Safari 或 Chrome 打開。從 LINE 點進來的話，先選「用預設瀏覽器開啟」。",close);
+}
+function bindPush(){
+  const on=(id,f)=>{const b=$("#"+id);if(b)b.onclick=f};
+  on("push_btn",()=>{S.push.panel=!S.push.panel;renderHead()});
+  on("push_hide",()=>{S.push.panel=false;lsSet("pc_push_hide","1");renderHead()});
+  on("push_on",()=>pushRun(pushEnable));
+  on("push_off",()=>pushRun(pushDisable));
+  on("push_test",()=>pushRun(async()=>{await call("testPush",S.code);toast("已送出，幾秒內會收到")}));
+}
+async function pushRun(f){
+  if(S.push.busy)return;S.push.busy=true;renderHead();
+  try{await f()}catch(e){toast(errMsg(e))}
+  finally{S.push.busy=false;renderHead()}
+}
+function keyBytes(k){const b=atob(k.replace(/-/g,"+").replace(/_/g,"/")+"=".repeat((4-k.length%4)%4));return Uint8Array.from(b,c=>c.charCodeAt(0))}
+function deviceName(){const u=navigator.userAgent;return /iPhone/.test(u)?"iPhone":isIOS()?"iPad":/Android/.test(u)?"Android":/Windows/.test(u)?"Windows":/Mac/.test(u)?"Mac":"其他"}
+const pushMark=sub=>S.code+"|"+sub.endpoint;
+async function pushSave(sub){await call("savePush",S.code,sub.toJSON(),deviceName());lsSet("pc_push",pushMark(sub))}
+async function pushEnable(){
+  const perm=await Notification.requestPermission();
+  if(perm!=="granted"){if(perm==="denied")S.push.panel=true;else toast("沒有允許通知，之後可以再開啟");return}
+  const reg=await navigator.serviceWorker.ready,key=keyBytes(S.st.pushKey);
+  let sub=await reg.pushManager.getSubscription();
+  if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+  await pushSave(sub);
+  S.push.sub=sub;S.push.panel=true;toast("通知已開啟");
+}
+async function pushDisable(){
+  const sub=S.push.sub,ep=sub&&sub.endpoint;
+  if(sub)await sub.unsubscribe();
+  S.push.sub=null;S.push.panel=false;lsSet("pc_push","");lsSet("pc_push_hide","1");
+  if(ep)await call("removePush",ep);
+  toast("這台裝置已停止通知");
+}
+/* 登出時不再把上一個人的通知送到這台裝置；重新登入會自動接回 */
+function pushLogout(){const s=S.push.sub;S.push.panel=false;if(s&&lsGet("pc_push")){lsSet("pc_push","");call("removePush",s.endpoint).catch(()=>{})}}
+async function pushSync(){
+  if(S.push.syncing||!S.st||!S.st.codeOk||!S.st.pushKey||!pushSupported())return;
+  const sub=S.push.sub;if(!sub||Notification.permission!=="granted"||lsGet("pc_push")===pushMark(sub))return;
+  S.push.syncing=true;
+  try{await pushSave(sub)}catch(e){}finally{setTimeout(()=>{S.push.syncing=false},60000)}
+}
+async function pushInit(){
+  if(!API||!pushSupported())return;
+  navigator.serviceWorker.addEventListener("message",e=>{if(e.data&&e.data.tab)openTab(e.data.tab)});
+  try{const reg=await navigator.serviceWorker.ready;S.push.sub=await reg.pushManager.getSubscription();S.push.ready=true;if(S.st){renderHead();pushSync()}}catch(e){}
+}
+function openTab(t){S.tab=t;if(t==="results"){S.results=null;S.resultRound=null;S.portfolio=null}if(S.st&&allowedTabs().includes(t))render();refresh()}
+function pushOptsPanel(st){
+  if(!st.pushOpts)return"";
+  const n=(st.roster||[]).filter(r=>r.push).length;
+  return `<div class="panel"><h2>自動通知</h2><p class="small muted">發到有開啟通知的手機或電腦。目前 <span class="mono">${n}</span> / <span class="mono">${(st.roster||[]).length}</span> 位成員已開啟，名單在下面的「本期名單」。階段改變後約 5 到 10 分鐘發出，晚上 10 點到早上 8 點不發，延到早上。</p>
+    ${PUSH_KINDS.map(([k,t])=>`<label class="check" for="po_${k}"><input type="checkbox" id="po_${k}" ${st.pushOpts[k]?"checked":""}>${t}</label>`).join("")}
+    <div><button class="btn primary" id="po_save">儲存通知設定</button></div></div>`;
+}
+function bindPushOpts(){const b=$("#po_save");if(b)b.onclick=()=>{const o={};PUSH_KINDS.forEach(([k])=>o[k]=$("#po_"+k).checked);run("savePushOpts",[S.code,o],"通知設定已儲存")}}
 
 /* ---------- login ---------- */
 function loginView(){
@@ -709,9 +792,10 @@ function adminView(){
     h+=`<div class="panel"><h2>發表會簡報</h2>${st.deck?`<p class="small">本期簡報已產生，存在你雲端硬碟的「攝影月賽照片」資料夾。</p><div class="row"><a class="btn primary" href="${esc(st.deck.url)}" target="_blank" rel="noopener">開啟 Google 簡報</a><button class="btn" id="a_deck">重新產生</button></div>`
       :`<p class="small">公布結果後會自動產生，大約需要 1 分鐘，之後按「重新整理」就會出現連結。也可以直接按下面的按鈕。</p><div><button class="btn" id="a_deck">立即產生簡報</button></div>`}</div>`;
   }
+  h+=pushOptsPanel(st);
   h+=`<div class="panel"><div class="row" style="justify-content:space-between"><h2>本期名單</h2><button class="btn" id="a_ref">重新整理</button></div>
     <p class="small muted"><span class="mono">${st.entrants}</span> 位投稿 · <span class="mono">${st.voted}</span> 人已投票。成員和代碼請到試算表的「成員」工作表新增。</p>
-    <div class="tablewrap"><table><thead><tr><th>名字</th><th>照片</th><th>投票</th></tr></thead><tbody>${(st.roster||[]).map(r=>`<tr><td>${esc(r.name||"（未填）")}</td><td class="mono">${r.n} / ${perTheme()*activeThemes().length}</td><td>${r.voted?'<span class="ok">✓ 已投</span>':'<span class="muted">—</span>'}</td></tr>`).join("")}</tbody></table></div></div>`;
+    <div class="tablewrap"><table><thead><tr><th>名字</th><th>照片</th><th>投票</th>${st.pushOpts?"<th>通知</th>":""}</tr></thead><tbody>${(st.roster||[]).map(r=>`<tr><td>${esc(r.name||"（未填）")}</td><td class="mono">${r.n} / ${perTheme()*activeThemes().length}</td><td>${r.voted?'<span class="ok">✓ 已投</span>':'<span class="muted">—</span>'}</td>${st.pushOpts?`<td>${r.push?'<span class="ok">✓</span>':'<span class="muted">—</span>'}</td>`:""}</tr>`).join("")}</tbody></table></div></div>`;
   if(st.fullTally){
     h+=`<div class="panel"><h2>完整計分</h2><p class="small muted">只有你看得到，不會公布。第 1 名 3 分、第 2 名 2 分、第 3 名 1 分，同分比較第 1 名票數。共 <span class="mono">${st.fullTally.voters}</span> 人投票。</p>`;
     for(const T of activeThemes())h+=`<h3><span class="mono">${T}</span>　${esc(themeName(T))}</h3><div class="tablewrap"><table><thead><tr><th>名次</th><th>作者</th><th>分數</th><th>1st / 2nd / 3rd</th></tr></thead><tbody>${(st.fullTally[T]||[]).map(x=>`<tr><td class="mono">${x.rank}</td><td>${esc(x.name)}</td><td class="mono">${x.pts}</td><td class="mono">${x.r1} / ${x.r2} / ${x.r3}</td></tr>`).join("")}</tbody></table></div>`;
@@ -744,6 +828,7 @@ function autoStatus(c){
   return `<p class="small">自動切換：${t.length?t.join("；"):"還沒設定截止時間"}。系統約每 5 分鐘檢查一次，有人打開網頁時也會立即檢查。</p>`;
 }
 function bindAdmin(){
+  bindPushOpts();
   bindNext();
   document.querySelectorAll("[data-ok]").forEach(b=>b.onclick=()=>{b.disabled=true;run("reviewApplicant",[S.code,b.dataset.ok,true],"已核准，對方現在可以登入了")});
   document.querySelectorAll("[data-rej]").forEach(b=>b.onclick=()=>{
@@ -890,6 +975,8 @@ async function spin(T){
 
 /* ---------- start ---------- */
 S.code=lsGet("pc_code");
+{const t=new URLSearchParams(location.search).get("tab");if(t&&/^(submit|vote|results|admin)$/.test(t)){S.tab=t;history.replaceState(null,"",location.pathname)}}
+pushInit();
 refresh();
 setInterval(()=>{if(S.st&&!S.composing)renderHead()},30000);
 setInterval(()=>{
